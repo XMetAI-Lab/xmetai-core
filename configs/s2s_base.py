@@ -61,7 +61,12 @@ optimizer.lr = lr
 ######################################################################
 # Model settings
 ######################################################################
-data_info = get_data_info([data_dir])
+# Optional channel exclusion for experiments that only use a subset of the
+# dataset, e.g. IGNORE_CHANNELS=sst,ssr,ssrd. Model, dataloader and buffers are
+# all rebuilt from the remaining channels, so feature groups only need to cover
+# the selected subset.
+ignore_names = [name.strip() for name in os.environ.get("IGNORE_CHANNELS", "").split(",") if name.strip()]
+data_info = get_data_info([data_dir], ignore_names=ignore_names)
 in_names = data_info["in_names"]
 out_names = data_info["out_names"]
 logid = data_info["logid"]
@@ -75,6 +80,10 @@ gt_loss_profiles = LazyConfig.load(recipe_path("gt_loss"), "gt_loss_profiles")
 gt_loss_features = gt_loss_profiles["era_s2s"].features
 
 test_names = ["z500", "u200", "u850", "msl", "t2m", "sst", "ttr", "tp"]
+dropped_test_names = [name for name in test_names if name not in out_names]
+if dropped_test_names:
+    print(f"Evaluation variables excluded by IGNORE_CHANNELS: {dropped_test_names}")
+    test_names = [name for name in test_names if name in out_names]
 test_chans = [out_names.index(n) for n in test_names]
 test_frames = np.arange(1, 43).tolist()  # predict 1-42 days ahead
 step_range = [max(test_frames)]
@@ -110,6 +119,7 @@ dataloader = LazyConfig.load(recipe_path("dataloader"), "zarr_dataloader")(
     data_paths=[data_dir],
     train_times=train_times,
     test_times=test_times,
+    in_names=in_names,
     eval_test_names=test_names,
     test_target_names=test_names,
     total_batch_size=total_batch_size,
