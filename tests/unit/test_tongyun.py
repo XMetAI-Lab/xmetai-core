@@ -76,7 +76,7 @@ def test_s2s_config_uses_tongyun_without_legacy_weights_or_freezing(monkeypatch,
         "maskid": [5],
         "buffers": {"mean": np.zeros((len(names), 1, 1), np.float32), "std": np.ones((len(names), 1, 1), np.float32)},
     }
-    monkeypatch.setattr(xmetai, "get_data_info", lambda data_paths: metadata)
+    monkeypatch.setattr(xmetai, "get_data_info", lambda data_paths, ignore_names=[]: metadata)
     monkeypatch.setenv("OUTPUT_DIR", str(tmp_path))
     if resume:
         (tmp_path / "model_final.pth").touch()
