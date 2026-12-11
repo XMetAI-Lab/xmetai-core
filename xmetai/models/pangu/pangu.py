@@ -195,7 +195,8 @@ class PanguWeather(BasePredictor):
             surface = surface.flip(-2)
 
         net = self.net_24h if use_24h else self.net_6h
-        net_dtype = next(net.parameters()).dtype
+        parameter = next(net.parameters(), None)
+        net_dtype = parameter.dtype if parameter is not None else upper.dtype
         upper = upper.to(net_dtype)
         surface = surface.to(net_dtype)
 
