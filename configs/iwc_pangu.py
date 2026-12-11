@@ -94,10 +94,14 @@ test_frames = np.arange(1, 61).tolist()
 step_range = [max(test_frames)]
 
 pangu_root = os.environ.get("PANGU_ROOT", "/workspace/project/pangu-weather")
+use_24h_every = int(os.environ.get("PANGU_USE_24H_EVERY", "0"))
+# The 24h graph only runs at step `use_24h_every`; the training rollout must reach it
+# or its parameters would never receive gradients (DDP expects every parameter to be used).
+train_fcst_frames = max(2, use_24h_every) if use_24h_every else 2
 model = L(MODELS.get(model_name))(
     ckpt_6h=os.environ.get("PANGU_PTH_6H", f"{pangu_root}/pangu_weather_6.pth"),
     ckpt_24h=os.environ.get("PANGU_PTH_24H", f"{pangu_root}/pangu_weather_24.pth"),
-    use_24h_every=int(os.environ.get("PANGU_USE_24H_EVERY", "0")),
+    use_24h_every=use_24h_every,
     latitude_ascending=os.environ.get("PANGU_LAT_ASCENDING", "0") == "1",
     train_bias=os.environ.get("PANGU_TRAIN_BIAS", "1") == "1",
     gradient_checkpointing=os.environ.get("PANGU_GRAD_CHECKPOINT", "1") == "1",
@@ -126,6 +130,10 @@ model.precision = "fp32"
 ######################################################################
 train.output_dir = output_dir
 train.eval_period = 4000
+# Keep FSDP parameters in fp32 when FSDP2 + bf16 reduce is enabled: Pangu inputs are
+# physical pressures around 1e5 Pa, which lose too much resolution in bf16 before the
+# graph's internal normalization.
+train.fsdp.precision.param_dtype = "fp32"
 
 ######################################################################
 # Data settings
@@ -142,7 +150,7 @@ dataloader.train = L(build_train_loader)(
     dataset=L(DATASETS.get("MultiZarrDataset"))(
         data_paths=[data_dir],
         hist_frames=in_frames,
-        fcst_frames=2,
+        fcst_frames=train_fcst_frames,
         interval=1,
         freq=freq,
         training=True,
@@ -165,6 +173,10 @@ dataloader.test = L(build_test_loader)(
         inference_only=False,
         years=test_times,
         in_names=in_names,
+        # Only load the evaluated target channels; all 69 channels are still
+        # provided as inputs, but the 60-frame target tensor shrinks from ~16 GiB
+        # to ~1.6 GiB per sample.
+        target_names=test_names,
     ),
     total_batch_size=total_batch_size,
     num_workers=0,
@@ -176,9 +188,15 @@ dataloader.test_frames = test_frames
 
 eval_times = [int(frame * freq) for frame in test_frames]
 dataloader.evaluator = [
+    # MSE supplies the "RMSE/z500" value that BestCheckpointer tracks; without it
+    # no model_best.pth is written during training.
+    L(METRICS.get("MSE"))(
+        test_names=test_names,
+        test_times=eval_times,
+    ),
     L(METRICS.get("ForecastFidelity"))(
         test_names=test_names,
         test_times=eval_times,
         image_size=(721, 1440),
-    )
+    ),
 ]

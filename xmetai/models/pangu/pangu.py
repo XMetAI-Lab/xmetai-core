@@ -79,6 +79,8 @@ class PanguWeather(BasePredictor):
             raise ValueError(f"PanguWeather takes a single initial state, got in_frames={self.in_frames}")
 
         self.use_24h_every = int(use_24h_every)
+        if self.use_24h_every not in (0, 4):
+            raise ValueError("use_24h_every must be 0 (disabled) or 4 (one 24h jump per day) for six-hourly forecasts")
         self.latitude_ascending = bool(latitude_ascending)
         self.gradient_checkpointing = bool(gradient_checkpointing)
         self._anchor = None
@@ -88,6 +90,10 @@ class PanguWeather(BasePredictor):
         missing = [name for name in upper_names + surface_names if name not in self.in_names]
         if missing:
             raise ValueError(f"in_names is missing Pangu channels: {missing}")
+        if len(self.in_names) != N_UPPER + len(SURFACE_VARS):
+            raise ValueError(
+                f"PanguWeather only supports the required {N_UPPER} upper-air and {len(SURFACE_VARS)} surface channels, " f"got {len(self.in_names)}"
+            )
         self.upper_idx = [self.in_names.index(name) for name in upper_names]
         self.surface_idx = [self.in_names.index(name) for name in surface_names]
         self.out_idx = self.upper_idx + self.surface_idx
@@ -221,8 +227,11 @@ class PanguWeather(BasePredictor):
         steps = np.array(self.test_frames) // self.out_frames
         assert sum(self.step_range) <= total_step
 
-        chw = list(input.shape[-3:])
-        outputs = input.new_zeros(input.shape[0], len(steps), *chw)
+        # Keep only the evaluated channels: a 60-frame buffer over all 69 channels
+        # at 721x1440 needs ~14 GiB in fp32, while the evaluators only read test_chans.
+        height, width = input.shape[-2], input.shape[-1]
+        saved_chans = [index % self.out_chans for index in self.test_chans]
+        outputs = input.new_zeros(input.shape[0], len(steps), len(saved_chans), height, width)
         for num_step in self.step_range:
             curr_step = 0
             for step in range(num_step):
@@ -230,6 +239,6 @@ class PanguWeather(BasePredictor):
                 output = self.forward_step(input, step=step + 1)
                 input = torch.cat([input, output], dim=1)[:, -self.in_frames :]
                 if step + 1 in steps:
-                    outputs[:, curr_step : curr_step + 1, : self.out_chans] += output
+                    outputs[:, curr_step : curr_step + 1] += output[:, :, saved_chans]
                     curr_step += 1
         return outputs

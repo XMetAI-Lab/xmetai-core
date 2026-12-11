@@ -1,5 +1,6 @@
 """Unit tests for the Pangu-Weather graph executor and predictor."""
 
+import pytest
 import torch
 
 from xmetai.models.pangu import pangu as pangu_module
@@ -95,7 +96,7 @@ def test_24h_step_uses_anchor_state(tmp_path, monkeypatch):
         std.numpy(),
         scale=1.0,
         scale_24h=2.0,
-        use_24h_every=2,
+        use_24h_every=4,
     )
     model.eval()
 
@@ -103,10 +104,67 @@ def test_24h_step_uses_anchor_state(tmp_path, monkeypatch):
     with torch.no_grad():
         step1 = model.forward_step(anchor, step=1)
         step2 = model.forward_step(step1, step=2)
+        step3 = model.forward_step(step2, step=3)
+        step4 = model.forward_step(step3, step=4)
 
-    # step 2 must use the 24h graph on the anchor (step 0), not on the 6h output.
+    # Steps 1-3 run the 6h graph; step 4 must run the 24h graph on the anchor
+    # (step 0), not on the latest 6h output.
     torch.testing.assert_close(step1, anchor)
-    torch.testing.assert_close(step2, 2.0 * anchor)
+    torch.testing.assert_close(step2, anchor)
+    torch.testing.assert_close(step3, anchor)
+    torch.testing.assert_close(step4, 2.0 * anchor)
+
+
+def test_rejects_invalid_24h_interval(tmp_path):
+    mean = torch.zeros(len(PANGU_VARS), 1, 1)
+    std = torch.ones(len(PANGU_VARS), 1, 1)
+    with pytest.raises(ValueError, match="use_24h_every"):
+        _build_predictor(tmp_path, mean.numpy(), std.numpy(), scale_24h=1.0, use_24h_every=2)
+
+
+def test_rejects_extra_channels(tmp_path):
+    mean = torch.zeros(len(PANGU_VARS) + 1, 1, 1)
+    std = torch.ones(len(PANGU_VARS) + 1, 1, 1)
+    checkpoint = _save_checkpoint(tmp_path, "pangu_6h_extra", 1.0)
+    with pytest.raises(ValueError, match="only supports the required"):
+        PanguWeather(
+            ckpt_6h=checkpoint,
+            in_chans=len(PANGU_VARS) + 1,
+            out_chans=len(PANGU_VARS) + 1,
+            in_names=PANGU_VARS + ["tp"],
+            in_frames=1,
+            out_frames=1,
+            members=1,
+            step_range=[1],
+            test_frames=[1],
+            test_chans=[0],
+            test_names=["z500"],
+            buffers={
+                "mean": mean.numpy(),
+                "std": std.numpy(),
+                "channel_weights": torch.ones(len(PANGU_VARS) + 1, 1, 1).numpy(),
+            },
+            device="cpu",
+            precision="fp32",
+        )
+
+
+def test_test_cascade_keeps_only_test_channels(tmp_path, monkeypatch):
+    monkeypatch.setattr(pangu_module, "GRID", (2, 4))
+    mean = torch.zeros(len(PANGU_VARS), 1, 1)
+    std = torch.ones(len(PANGU_VARS), 1, 1)
+    model = _build_predictor(tmp_path, mean.numpy(), std.numpy())
+    model.test_frames = [1, 2]
+    model.step_range = [2]
+    model.eval()
+
+    inputs = torch.randn(1, 1, len(PANGU_VARS), 2, 4)
+    with torch.no_grad():
+        outputs = model.test_cascade({"input": inputs})
+
+    assert outputs.shape == (1, 2, len(model.test_chans), 2, 4)
+    torch.testing.assert_close(outputs[:, 0], inputs[:, 0, :1])
+    torch.testing.assert_close(outputs[:, 1], inputs[:, 0, :1])
 
 
 def _qkv_spec():
