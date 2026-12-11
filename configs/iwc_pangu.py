@@ -1,0 +1,184 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""Pangu-Weather training / fine-tuning config.
+
+The official release ships ONNX graphs only.  Convert them once with
+
+    python tools/convert_pangu_onnx.py pangu_weather_6.onnx  checkpoints/pangu_weather_6.pth
+    python tools/convert_pangu_onnx.py pangu_weather_24.onnx checkpoints/pangu_weather_24.pth
+
+``PanguWeather`` then loads those checkpoints as its initial weights and can be
+trained / fine-tuned like AFNONet or TianQuan.
+
+Run:
+    python -m xmetai.cli.train --config-file configs/iwc_pangu.py --num-gpus 1
+    python -m xmetai.cli.train --config-file configs/iwc_pangu.py --eval --num-gpus 1
+
+Environment:
+    DATA_DIR              0.25-degree ERA5 zarr root (as for the other iwc_* configs)
+    OUTPUT_DIR            training / evaluation output directory
+    PANGU_PTH_6H          converted checkpoint of pangu_weather_6.onnx
+    PANGU_PTH_24H         converted checkpoint of pangu_weather_24.onnx
+    PANGU_USE_24H_EVERY   use the 24h graph every N steps (0 disables it)
+    PANGU_LAT_ASCENDING   1 when the dataset latitude runs -90 -> 90
+    PANGU_TRAIN_BIAS      0 freezes the expanded Earth-specific bias tensors
+    PANGU_GRAD_CHECKPOINT 0 disables graph recomputation during backward
+    PANGU_TRAIN_YEARS     "19500101-00,20231231-18"
+    PANGU_TEST_YEARS      "20240101-00,20241231-18" (must be inside DATA_DIR)
+"""
+
+import logging
+import os
+
+import numpy as np
+
+from xmetai import DATASETS, METRICS, MODELS, build_test_loader, build_train_loader
+from xmetai import LazyCall as L
+
+from .iwc_base import (  # noqa: F401
+    buffers,
+    data_dir,
+    dataloader,
+    optimizer,
+    output_dir,
+    scheduler,
+    total_batch_size,
+    train,
+)
+from .iwc_base import (
+    in_names as base_in_names,
+)
+
+logging.basicConfig(level=logging.INFO)
+
+######################################################################
+# Model settings
+######################################################################
+model_name = "PanguWeather"
+freq = 6
+levels = [1000, 925, 850, 700, 600, 500, 400, 300, 250, 200, 150, 100, 50]
+pangu_vars = [
+    *[f"z{level}" for level in levels],
+    *[f"q{level}" for level in levels],
+    *[f"t{level}" for level in levels],
+    *[f"u{level}" for level in levels],
+    *[f"v{level}" for level in levels],
+    "msl",
+    "u10m",
+    "v10m",
+    "t2m",
+]
+missing = [name for name in pangu_vars if name not in base_in_names]
+if missing:
+    raise ValueError(f"dataset is missing Pangu channels: {missing}")
+
+needed_ids = [base_in_names.index(name) for name in pangu_vars]
+buffers["channel_weights"] = buffers["channel_weights"][needed_ids]
+buffers["mean"] = buffers["mean"][needed_ids]
+buffers["std"] = buffers["std"][needed_ids]
+
+in_names = pangu_vars
+out_names = pangu_vars
+in_chans = len(in_names)
+out_chans = len(out_names)
+in_frames = 1
+out_frames = 1
+logid = []
+accumid = []
+maskid = []
+
+test_names = ["z500", "t2m", "msl", "u10m", "v10m", "t850", "q700"]
+test_names = [name for name in test_names if name in out_names]
+test_chans = [out_names.index(name) for name in test_names]
+test_frames = np.arange(1, 61).tolist()
+step_range = [max(test_frames)]
+
+pangu_root = os.environ.get("PANGU_ROOT", "/workspace/project/pangu-weather")
+model = L(MODELS.get(model_name))(
+    ckpt_6h=os.environ.get("PANGU_PTH_6H", f"{pangu_root}/pangu_weather_6.pth"),
+    ckpt_24h=os.environ.get("PANGU_PTH_24H", f"{pangu_root}/pangu_weather_24.pth"),
+    use_24h_every=int(os.environ.get("PANGU_USE_24H_EVERY", "0")),
+    latitude_ascending=os.environ.get("PANGU_LAT_ASCENDING", "0") == "1",
+    train_bias=os.environ.get("PANGU_TRAIN_BIAS", "1") == "1",
+    gradient_checkpointing=os.environ.get("PANGU_GRAD_CHECKPOINT", "1") == "1",
+    save_dir=output_dir + "/pred/",
+    in_chans=in_chans,
+    out_chans=out_chans,
+    in_names=in_names,
+    in_frames=in_frames,
+    out_frames=out_frames,
+    members=1,
+    step_range=step_range,
+    test_frames=test_frames,
+    test_chans=test_chans,
+    test_names=test_names,
+    accumid=accumid,
+    logid=logid,
+    maskid=maskid,
+    zero_accum=True,
+    freq=freq,
+)
+model.buffers = "${buffers}"
+model.precision = "fp32"
+
+######################################################################
+# Training settings
+######################################################################
+train.output_dir = output_dir
+train.eval_period = 4000
+
+######################################################################
+# Data settings
+######################################################################
+# Keep these inside DATA_DIR's coverage (the 1979-2024 store ends at
+# 2024-12-31 18:00).  Override with PANGU_TRAIN_YEARS / PANGU_TEST_YEARS, e.g.
+# PANGU_TEST_YEARS=20250101-00,20251215-18 when pointing DATA_DIR at a 2025 store.
+train_years = os.environ.get("PANGU_TRAIN_YEARS", "19500101-00,20231231-18").split(",")
+test_years = os.environ.get("PANGU_TEST_YEARS", "20240101-00,20241231-18").split(",")
+train_times = (train_years[0].strip(), train_years[1].strip())
+test_times = (test_years[0].strip(), test_years[1].strip())
+
+dataloader.train = L(build_train_loader)(
+    dataset=L(DATASETS.get("MultiZarrDataset"))(
+        data_paths=[data_dir],
+        hist_frames=in_frames,
+        fcst_frames=2,
+        interval=1,
+        freq=freq,
+        training=True,
+        years=train_times,
+        in_names=in_names,
+    ),
+    total_batch_size=total_batch_size,
+    num_workers=0,
+    pin_memory=False,
+)
+
+dataloader.test = L(build_test_loader)(
+    dataset=L(DATASETS.get("MultiZarrDataset"))(
+        data_paths=[data_dir],
+        hist_frames=in_frames,
+        fcst_frames=test_frames,
+        interval=16,
+        freq=freq,
+        training=False,
+        inference_only=False,
+        years=test_times,
+        in_names=in_names,
+    ),
+    total_batch_size=total_batch_size,
+    num_workers=0,
+    pin_memory=False,
+)
+dataloader.test_names = test_names
+dataloader.test_times = test_times
+dataloader.test_frames = test_frames
+
+eval_times = [int(frame * freq) for frame in test_frames]
+dataloader.evaluator = [
+    L(METRICS.get("ForecastFidelity"))(
+        test_names=test_names,
+        test_times=eval_times,
+        image_size=(721, 1440),
+    )
+]
