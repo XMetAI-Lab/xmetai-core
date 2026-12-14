@@ -88,9 +88,28 @@ define its variables and representation, train its group modules, and integrate
 its latent state into the shared dynamics model.
 
 Custom `group_var_map` and `group_recon_modes` dictionaries define the grouping
-and whole-group absolute/residual modes. Each input channel must belong to
-exactly one group. The common latent interface provides a consistent coupling
-point while allowing the group representations to be developed independently.
+and per-group modes (`absolute`, `residual`, or `variable-wise`). Each input
+channel must belong to exactly one group. The common latent interface provides
+a consistent coupling point while allowing the group representations to be
+developed independently.
+
+### Variable-wise reconstruction
+
+A group can mix representations across its channels. Set its mode to
+`variable-wise` in `group_recon_modes`, then list per-variable choices in
+`variable_recon_mode`:
+
+```python
+group_recon_modes = {"core": "variable-wise", "wind": "absolute"}
+variable_recon_mode = {"core": {"tp": "absolute", "ttr": "residual", "tcwv": "residual"}}
+```
+
+Every `variable-wise` group needs a non-empty entry. Listed variables must
+belong to that group, values must be `absolute` or `residual`, and channels not
+listed default to `absolute`. Residual channels add the predicted difference to
+the last input frame; absolute channels use the prediction directly. The
+per-variable mask is a non-persistent buffer, so existing checkpoints still load
+without modification.
 
 ## Inference
 

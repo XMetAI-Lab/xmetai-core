@@ -1,5 +1,8 @@
 """
 Author: DouZesheng && douzsh@gmail.com
+Variable-wise reconstruction:
+@Author  : Liu Junjie @ Anhui Climate Center
+@Email   : junjie.liu.china@foxmail.com
 Date: 2026-03-06 12:00:00
 Description: Model Architecture Designed by XMetAI.
 
@@ -1226,6 +1229,7 @@ class TongYun(_TongYunBase):
         self,
         group_var_map: dict[str, list[str]] | None = None,
         group_recon_modes: dict[str, str] | None = None,
+        variable_recon_mode: dict[str, dict[str, str]] | None = None,
         **kwargs: Any,
     ) -> None:
         if group_var_map is None:
@@ -1235,18 +1239,57 @@ class TongYun(_TongYunBase):
         in_names = list(kwargs.get("in_names", []))
         if len(in_names) == 0:
             raise ValueError("TongYun requires in_names to build feature channel groups.")
+        available = set(in_names)
+        if len(available) != len(in_names):
+            raise ValueError("in_names must not contain duplicated variables.")
         group_slice_indices, _, group_names = build_feature_group_channel_map(in_names, group_var_map)
         group_modes = [group_recon_modes.get(group_name, "absolute") for group_name in group_names]
-        invalid_modes = [mode for mode in group_modes if mode not in {"absolute", "residual"}]
+        invalid_modes = [mode for mode in group_modes if mode not in {"absolute", "residual", "variable-wise"}]
         if len(invalid_modes) > 0:
-            raise ValueError(f"group_recon_modes must use only 'absolute' or 'residual', got {invalid_modes}")
-        residual_vae_indices = [idx for group_indices, mode in zip(group_slice_indices, group_modes) if mode == "residual" for idx in group_indices]
+            raise ValueError(f"group_recon_modes must use only 'absolute', 'residual' or 'variable-wise', got {invalid_modes}")
+        variable_modes = variable_recon_mode or {}
+        unknown = set(variable_modes) - set(group_names)
+        if unknown:
+            raise ValueError(f"Unknown feature groups in variable_recon_mode: {sorted(unknown)}")
+
+        masks = {}
+        absent = []
+        residual_vae_indices = []
+        for gi, (name, indices, mode) in enumerate(zip(group_names, group_slice_indices, group_modes)):
+            if mode != "variable-wise":
+                if name in variable_modes:
+                    raise ValueError(f"variable_recon_mode is only valid for variable-wise groups, got {name!r}")
+                if mode == "residual":
+                    residual_vae_indices.extend(indices)
+                continue
+            modes = variable_modes.get(name)
+            if not modes:
+                raise ValueError(f"variable-wise group {name!r} requires a non-empty variable_recon_mode mapping")
+            members = {in_names[i] for i in indices}
+            for var, value in modes.items():
+                if value not in ("absolute", "residual"):
+                    raise ValueError(f"{name}.{var} must be 'absolute' or 'residual', got {value!r}")
+                if var not in available:
+                    absent.append(f"{name}.{var}")
+                elif var not in members:
+                    raise ValueError(f"Variable {var!r} does not belong to group {name!r}")
+            # Use the same ordered channel selection for encoding and output restoration.
+            mask = [modes.get(in_names[i], "absolute") == "residual" for i in indices]
+            masks[gi] = mask
+            residual_vae_indices.extend(i for i, selected in zip(indices, mask) if selected)
         super().__init__(
             group_slice_indices=group_slice_indices,
             residual_vae_indices=residual_vae_indices,
             **kwargs,
         )
         self.group_modes = group_modes
+        for gi, mask in masks.items():
+            self.register_buffer(f"_variable_mask_{gi}", torch.tensor(mask, dtype=torch.bool).view(1, 1, -1, 1, 1), persistent=False)
+        if absent:
+            self.logger.warning(f"TongYun ignores variables absent from in_names: {sorted(absent)}")
+        for gi, mask in masks.items():
+            effective = {in_names[i]: "residual" if selected else "absolute" for i, selected in zip(group_slice_indices[gi], mask)}
+            self.logger.info(f"TongYun variable modes for {group_names[gi]}: {effective}")
         self.logger.info(f"TongYun groups: {self._format_group_info(group_slice_indices, group_names, group_modes)}")
         self.logger.info(f"TongYun residual indices: {self.residual_vae_indices}")
 
@@ -1268,11 +1311,15 @@ class TongYun(_TongYunBase):
             raise ValueError(f"TongYun requires at least two input frames, got shape={tuple(x_group.shape)}")
 
         mode = self.group_modes[gi]
-        if mode == "residual":
+        if mode in ("residual", "variable-wise"):
             if self.out_frames == 1:
-                return torch.cat([x_group[:, :1], x_group[:, 1:] - x_group[:, :1]], dim=1)
-            curr = x_group[:, -1:]
-            return torch.cat([curr, curr - torch.flip(x_group[:, :-1], dims=[1])], dim=1)
+                residual = torch.cat([x_group[:, :1], x_group[:, 1:] - x_group[:, :1]], dim=1)
+            else:
+                curr = x_group[:, -1:]
+                residual = torch.cat([curr, curr - torch.flip(x_group[:, :-1], dims=[1])], dim=1)
+            if mode == "variable-wise":
+                return torch.where(getattr(self, f"_variable_mask_{gi}"), residual, x_group)
+            return residual
         if mode == "absolute":
             return x_group
         raise ValueError(f"Unexpected feature group reconstruction mode: {mode}")
