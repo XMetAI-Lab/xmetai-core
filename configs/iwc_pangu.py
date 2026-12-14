@@ -137,6 +137,10 @@ train.eval_period = 4000
 # physical pressures around 1e5 Pa, which lose too much resolution in bf16 before the
 # network's internal normalization.
 train.fsdp.precision.param_dtype = "fp32"
+# The base config assumes one GPU (total batch 1); the loader divides the total batch by
+# the world size, so use PANGU_TOTAL_BATCH = number of GPUs for one sample per GPU.
+total_batch_size = int(os.environ.get("PANGU_TOTAL_BATCH", total_batch_size))
+train.max_iter = int(os.environ.get("PANGU_MAX_ITER", train.max_iter // total_batch_size))
 
 ######################################################################
 # Data settings
