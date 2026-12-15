@@ -22,6 +22,7 @@ Environment:
     PANGU_PTH_24H         converted native checkpoint (pangu_weather_24_native.pth)
     PANGU_USE_24H_EVERY   use the 24h model every N steps (0 disables it)
     PANGU_LAT_ASCENDING   1 when the dataset latitude runs -90 -> 90
+    PANGU_Q_SCALE         factor turning the dataset's q into kg/kg (0.001 for g/kg, default)
     PANGU_TRAIN_BIAS      0 freezes the Earth-specific bias tables
     PANGU_GRAD_CHECKPOINT 0 disables per-block recomputation during backward
     PANGU_TRAIN_YEARS     "19500101-00,20231231-18"
@@ -106,6 +107,8 @@ model = L(MODELS.get(model_name))(
     ckpt_24h=os.environ.get("PANGU_PTH_24H", f"{pangu_root}/pangu_weather_24_native.pth"),
     use_24h_every=use_24h_every,
     latitude_ascending=os.environ.get("PANGU_LAT_ASCENDING", "0") == "1",
+    # The zarr store keeps q in g/kg (q1000 mean ~7) while Pangu expects kg/kg.
+    q_scale=float(os.environ.get("PANGU_Q_SCALE", "0.001")),
     train_bias=os.environ.get("PANGU_TRAIN_BIAS", "1") == "1",
     gradient_checkpointing=os.environ.get("PANGU_GRAD_CHECKPOINT", "1") == "1",
     save_dir=output_dir + "/pred/",

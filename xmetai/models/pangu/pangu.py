@@ -315,6 +315,8 @@ class PanguWeather(BasePredictor):
         gradient_checkpointing: recompute each transformer block during
             backward instead of storing its (very large) activations (default
             True while training; ignored for evaluation).
+        q_scale: factor converting the dataset's specific humidity to kg/kg, the
+            unit Pangu expects (0.001 when the dataset stores g/kg).
     """
 
     def __init__(
@@ -325,6 +327,7 @@ class PanguWeather(BasePredictor):
         latitude_ascending=False,
         train_bias=True,
         gradient_checkpointing=True,
+        q_scale=1.0,
         *args,
         **kwargs,
     ):
@@ -342,6 +345,9 @@ class PanguWeather(BasePredictor):
             raise ValueError("use_24h_every must be 0 (disabled) or 4 (one 24h jump per day) for six-hourly forecasts")
         self.latitude_ascending = bool(latitude_ascending)
         self.gradient_checkpointing = bool(gradient_checkpointing)
+        self.q_scale = float(q_scale)
+        if self.q_scale <= 0:
+            raise ValueError("q_scale must be positive")
         self._anchor = None
 
         upper_names = [f"{var}{level}" for var in UPPER_VARS for level in LEVELS]
@@ -385,6 +391,13 @@ class PanguWeather(BasePredictor):
     @staticmethod
     def _index_tensor(index, reference):
         return torch.tensor(index, dtype=torch.long, device=reference.device)
+
+    @staticmethod
+    def _scale_humidity(upper, factor):
+        """Scale the specific-humidity variable (index 1 of the 5 upper variables)."""
+        if factor == 1.0:
+            return upper
+        return torch.cat([upper[:, :1], upper[:, 1:2] * factor, upper[:, 2:]], dim=1)
 
     def _denormalize(self, x):
         mean = self.mean.to(device=x.device, dtype=x.dtype)
@@ -464,8 +477,10 @@ class PanguWeather(BasePredictor):
         net_dtype = parameter.dtype if parameter is not None else upper.dtype
         upper = upper.to(net_dtype)
         surface = surface.to(net_dtype)
+        upper = self._scale_humidity(upper, self.q_scale)
 
         out_upper, out_surface = net(upper, surface)
+        out_upper = self._scale_humidity(out_upper, 1.0 / self.q_scale)
         advanced = torch.cat([out_upper.reshape(batch, N_UPPER, height, width), out_surface], dim=1)
         if self.latitude_ascending:
             advanced = advanced.flip(-2)
