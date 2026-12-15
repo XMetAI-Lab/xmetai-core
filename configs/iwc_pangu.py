@@ -102,6 +102,13 @@ use_24h_every = int(os.environ.get("PANGU_USE_24H_EVERY", "0"))
 # The 24h model only runs at step `use_24h_every`; the training rollout must reach it
 # or its parameters would never receive gradients (DDP expects every parameter to be used).
 train_fcst_frames = max(2, use_24h_every) if use_24h_every else 2
+if use_24h_every:
+    # do_train() replaces teacher_forcing with a one-step policy when teach_iters <= 0,
+    # which would truncate the rollout before the 24h step. Pin the curriculum to the
+    # full horizon so both networks receive gradients on every iteration.
+    train.teacher_forcing.teach_iters = 1
+    train.teacher_forcing.teach_start = use_24h_every
+    train.teacher_forcing.teach_steps = use_24h_every
 model = L(MODELS.get(model_name))(
     ckpt_6h=os.environ.get("PANGU_PTH_6H", f"{pangu_root}/pangu_weather_6_native.pth"),
     ckpt_24h=os.environ.get("PANGU_PTH_24H", f"{pangu_root}/pangu_weather_24_native.pth"),

@@ -227,3 +227,44 @@ def test_test_cascade_keeps_only_test_channels(tmp_path):
     assert outputs.shape == (1, 2, len(model.test_chans), H, W)
     torch.testing.assert_close(outputs[:, 0], first[:, 0, :1], rtol=1e-4, atol=1e-5)
     torch.testing.assert_close(outputs[:, 1], second[:, 0, :1], rtol=1e-4, atol=1e-5)
+
+
+def test_test_cascade_all_channels_when_test_chans_empty(tmp_path):
+    mean = torch.zeros(len(PANGU_VARS), 1, 1)
+    std = torch.ones(len(PANGU_VARS), 1, 1)
+    model = _build_predictor(tmp_path, mean.numpy(), std.numpy())
+    model.test_chans = []
+    model.test_names = []
+    model.test_frames = [1]
+    model.step_range = [1]
+    model.eval()
+
+    inputs = torch.randn(1, 1, len(PANGU_VARS), H, W)
+    with torch.no_grad():
+        outputs = model.test_cascade({"input": inputs})
+        expected = model.forward_step(inputs, step=1)
+        processed = model.process_output(outputs)
+
+    assert outputs.shape == (1, 1, len(PANGU_VARS), H, W)
+    torch.testing.assert_close(outputs[:, 0], expected[:, 0], rtol=1e-4, atol=1e-5)
+    assert processed["output"].shape == outputs.shape
+
+
+def test_test_cascade_carries_step_and_output_index_across_segments(tmp_path):
+    mean = torch.zeros(len(PANGU_VARS), 1, 1)
+    std = torch.ones(len(PANGU_VARS), 1, 1)
+    model = _build_predictor(tmp_path, mean.numpy(), std.numpy(), use_24h_every=4, with_24h=True).eval()
+    model.test_frames = [1, 2, 3, 4]
+    model.step_range = [3, 1]
+
+    inputs = torch.randn(1, 1, len(PANGU_VARS), H, W)
+    with torch.no_grad():
+        outputs = model.test_cascade({"input": inputs})
+        step1 = model.forward_step(inputs, step=1)
+        step2 = model.forward_step(step1, step=2)
+        step3 = model.forward_step(step2, step=3)
+        step4 = model.forward_step(step3, step=4)
+
+    assert outputs.shape == (1, 4, len(model.test_chans), H, W)
+    for index, step_output in enumerate((step1, step2, step3, step4)):
+        torch.testing.assert_close(outputs[:, index], step_output[:, 0, :1], rtol=1e-4, atol=1e-5)

@@ -501,15 +501,17 @@ class PanguWeather(BasePredictor):
         # Keep only the evaluated channels: a 60-frame buffer over all 69 channels
         # at 721x1440 needs ~14 GiB in fp32, while the evaluators only read test_chans.
         height, width = input.shape[-2], input.shape[-1]
-        saved_chans = [index % self.out_chans for index in self.test_chans]
+        saved_chans = [index % self.out_chans for index in self.test_chans] or list(range(self.out_chans))
         outputs = input.new_zeros(input.shape[0], len(steps), len(saved_chans), height, width)
+        forecast_step = 0
+        saved_index = 0
         for num_step in self.step_range:
-            curr_step = 0
-            for step in range(num_step):
+            for _ in range(num_step):
                 input = self.reset_input(input)
-                output = self.forward_step(input, step=step + 1)
+                forecast_step += 1
+                output = self.forward_step(input, step=forecast_step)
                 input = torch.cat([input, output], dim=1)[:, -self.in_frames :]
-                if step + 1 in steps:
-                    outputs[:, curr_step : curr_step + 1] += output[:, :, saved_chans]
-                    curr_step += 1
+                if forecast_step in steps:
+                    outputs[:, saved_index : saved_index + 1] += output[:, :, saved_chans]
+                    saved_index += 1
         return outputs
