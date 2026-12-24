@@ -23,7 +23,27 @@ __all__ = [
     "make_input",
     "make_onnx",
     "get_data_info",
+    "is_oras5_ocean_channel",
+    "channel_coord_name",
 ]
+
+
+_ORAS5_SURFACE_NAMES = {"sit", "ssh", "sic", "mlt"}
+_ORAS5_DEPTH_RE = re.compile(r"^(os|ot|ou|ov)\d+$")
+
+
+def is_oras5_ocean_channel(name: str) -> bool:
+    """Return True if *name* is an ORAS5 depth or surface ocean channel."""
+    return str(name) in _ORAS5_SURFACE_NAMES or bool(_ORAS5_DEPTH_RE.match(str(name)))
+
+
+def channel_coord_name(store: xr.Dataset) -> str:
+    """Return the channel coordinate name used by a Zarr store."""
+    if "channel" in store.coords:
+        return "channel"
+    if "level" in store.coords:
+        return "level"
+    raise ValueError("store does not have channel or level")
 
 
 def make_seq(times, total_frames, freq=1, interval=1, freq_unit="hours"):
@@ -208,15 +228,17 @@ def get_data_info(data_dirs, ignore_names=[]):
                 store = xr.open_zarr(data_dir, consolidated=False, chunks=None)
             stores.append(store)
 
-            if "channel" not in store.coords:
-                raise ValueError(f"{data_dir} does not have channel")
-            store_channel_names.append(store.coords["channel"].values.tolist())
+            try:
+                coord_name = channel_coord_name(store)
+            except ValueError as exc:
+                raise ValueError(f"{data_dir} does not have channel or level") from exc
+            store_channel_names.append(store.coords[coord_name].values.tolist())
 
         ori_in_names = sum(store_channel_names, [])
         in_names = [name for name in ori_in_names if name not in ignore_names]
         logid = [i for i, name in enumerate(in_names) if name == "tp"]
         accumid = [i for i, name in enumerate(in_names) if name in accum_names]
-        maskid = [i for i, name in enumerate(in_names) if name in ocean_names]
+        maskid = [i for i, name in enumerate(in_names) if name in ocean_names or is_oras5_ocean_channel(name)]
         landid = [i for i, name in enumerate(in_names) if name in land_names]
 
         channel_weights = np.ones(len(in_names), dtype=np.float32)
@@ -249,10 +271,11 @@ def get_data_info(data_dirs, ignore_names=[]):
                     # 2. 兼容旧格式：mean.nc/std.nc
                     elif os.path.exists(file_name):
                         with xr.open_dataarray(file_name) as data_array:
-                            if "channel" in data_array.coords:
-                                sidecar_names = data_array.coords["channel"].values.tolist()
+                            sidecar_coord = "channel" if "channel" in data_array.coords else "level" if "level" in data_array.coords else None
+                            if sidecar_coord is not None:
+                                sidecar_names = data_array.coords[sidecar_coord].values.tolist()
                                 if all(name in sidecar_names for name in data_names):
-                                    values = data_array.sel(channel=data_names).values
+                                    values = data_array.sel({sidecar_coord: data_names}).values
 
                             if values is None and data_array.size == len(data_names):
                                 values = data_array.values.reshape(-1)

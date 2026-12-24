@@ -48,6 +48,8 @@ Training requires separately prepared data and statistics; datasets and trained 
 
 `configs/s2s_vit.py` is a tutorial entry point; `configs/s2s_tongyun.py` is the TongYun S2S recipe. Configurations may switch stages when checkpoints exist: inspect the recipe and output directory before resuming.
 
+To jointly read atmosphere, ORAS5, and land Zarr stores, use `get_joint_data_info` and `configs/s2s_joint_base.py`. See `docs/joint_ocean_land_dataloader.md`.
+
 ## Training, evaluation, and export
 
 Run from the repository root after configuring data paths:

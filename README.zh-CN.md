@@ -48,6 +48,8 @@ pip install -e '.[lightning,export,inference]'
 
 `configs/s2s_vit.py` 是教学入口；`configs/s2s_tongyun.py` 是 TongYun S2S 配方。checkpoint 的存在可能触发配置中的阶段切换，续跑前请检查配方与输出目录。
 
+联合读取大气、ORAS5 和陆面 Zarr 时，使用 `get_joint_data_info` 与 `configs/s2s_joint_base.py`。详见 `docs/joint_ocean_land_dataloader.md`。
+
 ## 训练、评估与导出
 
 配置好数据路径后，在仓库根目录运行：
